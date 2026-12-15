@@ -24,6 +24,7 @@
 | Gemini | `gemini.google.com/share/...` / `g.co/gemini/share/...` | ✅ |
 | ChatGPT | `chatgpt.com/share/...` / `chat.openai.com/share/...` | ✅ |
 | 豆包 (Doubao) | `www.doubao.com/thread/...` | ✅ |
+| Google AI Mode | `share.google/aimode/...` | ✅ |
 
 ## 快速开始
 
@@ -78,10 +79,10 @@ print(supported_platforms())
 ### 进阶：使用平台特定的解析器
 
 ```python
-from vibe_writing import fetch_rendered_html, parse_gemini_html, parse_chatgpt_html, parse_doubao_html
+from vibe_writing import fetch_rendered_html, parse_gemini_html, parse_chatgpt_html, parse_doubao_html, parse_google_aimode_html
 
 html = fetch_rendered_html(url, wait_seconds=10)
-turns = parse_gemini_html(html)   # 或 parse_chatgpt_html(html) / parse_doubao_html(html)
+turns = parse_gemini_html(html)   # 或 parse_chatgpt_html(html) / parse_doubao_html(html) / parse_google_aimode_html(html)
 ```
 
 ## 命令行参考
@@ -142,6 +143,7 @@ uv run vibe-mcp
 │   ├── fetch_gemini.py      # Gemini 对话抓取与解析
 │   ├── fetch_chatgpt.py     # ChatGPT 对话抓取与解析
 │   ├── fetch_doubao.py      # 豆包对话抓取与解析
+│   ├── fetch_google_aimode.py  # Google AI Mode 分享页抓取与解析
 │   ├── mcp_server.py        # MCP 服务 —— AI 助手集成
 │   ├── _browser.py          # 共享的无头浏览器工具
 │   ├── _markdown.py         # HTML → Markdown（表格、列表、代码、图片）

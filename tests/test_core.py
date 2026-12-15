@@ -16,6 +16,10 @@ from vibe_writing.fetch import _detect_platform, fetch, supported_platforms
 from vibe_writing.fetch_chatgpt import is_chatgpt_url, parse_chatgpt_html
 from vibe_writing.fetch_doubao import is_doubao_url, parse_doubao_html
 from vibe_writing.fetch_gemini import is_gemini_url, parse_gemini_html
+from vibe_writing.fetch_google_aimode import (
+    is_google_aimode_url,
+    parse_google_aimode_html,
+)
 
 # ---------------------------------------------------------------------------
 # format helpers
@@ -97,6 +101,11 @@ class TestDetectPlatform:
             ("https://chat.openai.com/share/abc123", "chatgpt"),
             ("https://www.doubao.com/thread/abc123", "doubao"),
             ("https://doubao.com/thread/abc123", "doubao"),
+            ("https://share.google/aimode/judaJuOBjbEsk7HX6", "google_aimode"),
+            (
+                "https://www.google.com/share.google?q=aimode/judaJuOBjbEsk7HX6",
+                "google_aimode",
+            ),
         ],
     )
     def test_known_platforms(self, url, expected):
@@ -164,6 +173,14 @@ class TestUrlHelpers:
         assert is_doubao_url("https://doubao.com/thread/abc")
         assert not is_doubao_url("https://chatgpt.com/share/abc")
         assert not is_doubao_url("https://www.doubao.com/chat/abc")
+
+    def test_google_aimode_urls(self):
+        assert is_google_aimode_url("https://share.google/aimode/abc123")
+        assert is_google_aimode_url(
+            "https://www.google.com/share.google?q=aimode/abc123"
+        )
+        assert not is_google_aimode_url("https://gemini.google.com/share/abc")
+        assert not is_google_aimode_url("https://share.google/other/abc")
 
 
 # ---------------------------------------------------------------------------
@@ -421,6 +438,87 @@ class TestParseDoubaoHtml:
 
 
 # ---------------------------------------------------------------------------
+# Google AI Mode HTML parser
+# ---------------------------------------------------------------------------
+
+AIMODE_TURN_HTML = """
+<div data-scope-id="turn">
+  <div class="ilZyRc R7mRQb">
+    <h2 class="iMqumd">您说：什么是 STE？</h2>
+    <div class="tbIZh"><div class="sUKAcb">什么是 STE？</div></div>
+  </div>
+  <div>
+    <div class="Zkbeff">
+      <h3 class="MheKwc">AI 模式针对“什么是 STE？”的回复</h3>
+      <div class="pWvJNd">
+        <div class="mZJni">
+          <div style="display: contents">
+            <div class="n6owBd awi2gc"><strong>STE</strong> 是简化技术英语。</div>
+            <div role="heading" aria-level="3">规则</div>
+            <div class="n6owBd awi2gc">用 <code>do not</code> 替代缩略词。</div>
+            <ul class="XSq4R">
+              <li><span class="iNqyIf"><strong>短句。</strong> 每句不超过 20 词。</span></li>
+              <li><span class="iNqyIf">一词一义。</span></li>
+            </ul>
+            <div class="BpxUDf aiModeUiCodeBlock__Container">
+              <div><div class="rq1a2"><div class="a2TNg"><div class="GlO4G">bash</div></div><div class="PGvq2d"><pre><code>vale sync</code></pre></div></div>
+              <div class="iMHp6c"><div class="ZIumpf">请谨慎使用此类代码。</div></div></div>
+            </div>
+            <table class="nOQsj">
+              <tr><th>避免</th><th>替换</th></tr>
+              <tr><td>utilize</td><td>use</td></tr>
+            </table>
+            <div class="n6owBd awi2gc">答得好 答得不好 详细信息</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+"""
+
+
+class TestParseGoogleAimodeHtml:
+    def test_basic_turn(self):
+        turns = parse_google_aimode_html(
+            f"<html><body>{AIMODE_TURN_HTML}</body></html>"
+        )
+        assert len(turns) == 2
+        assert turns[0] == {"role": "user", "text": "什么是 STE？"}
+        assert turns[1]["role"] == "model"
+
+    def test_answer_markdown(self):
+        html = f"<html><body>{AIMODE_TURN_HTML}</body></html>"
+        turns = parse_google_aimode_html(html)
+        answer = turns[1]["text"]
+        assert "**STE** 是简化技术英语。" in answer
+        assert "### 规则" in answer
+        assert "- **短句。** 每句不超过 20 词。" in answer
+        assert "```bash\nvale sync\n```" in answer
+        assert "| 避免 | 替换 |" in answer
+        assert "| utilize | use |" in answer
+        assert "请谨慎使用此类代码" not in answer
+        assert "答得好" not in answer
+
+    def test_multi_turn(self):
+        html = f"<html><body>{AIMODE_TURN_HTML}{AIMODE_TURN_HTML}</body></html>"
+        turns = parse_google_aimode_html(html)
+        assert len(turns) == 4
+        assert [t["role"] for t in turns] == ["user", "model", "user", "model"]
+
+    def test_empty_html(self):
+        assert parse_google_aimode_html("<html><body></body></html>") == []
+
+    def test_fallback_body_text(self):
+        turns = parse_google_aimode_html(
+            "<html><body>unusual traffic notice</body></html>"
+        )
+        assert len(turns) == 1
+        assert turns[0]["role"] == "unknown"
+        assert "unusual traffic" in turns[0]["text"]
+
+
+# ---------------------------------------------------------------------------
 # fetch() dispatch — ValueError for unknown URLs
 # ---------------------------------------------------------------------------
 
@@ -438,7 +536,7 @@ class TestFetchDispatch:
 
 class TestMcpServer:
     def test_import(self):
-        from vibe_writing.mcp_server import mcp, fetch_chat, list_platforms
+        from vibe_writing.mcp_server import fetch_chat, list_platforms, mcp
 
         assert mcp.name == "vibe-writing"
         assert callable(fetch_chat)

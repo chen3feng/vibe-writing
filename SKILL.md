@@ -40,6 +40,7 @@ downloaded locally).
 | ChatGPT  | `https://chatgpt.com/share/<id>`           |
 | ChatGPT  | `https://chat.openai.com/share/<id>`       |
 | Doubao   | `https://www.doubao.com/thread/<id>`       |
+| Google AI Mode | `https://share.google/aimode/<id>`   |
 
 ### 2. `list_platforms` — List supported platforms
 
@@ -103,6 +104,7 @@ kebab-case topic that is **concise and to the point**. Examples:
 - `gemini-hpc.txt` — history of high-performance computing
 - `gemini-virtualization.txt` — history of virtualization
 - `chatgpt-llm-systems-book.txt` — LLM systems optimization book planning
+- `google-aimode-technical-english.txt` — technical English style guides and Vale setup
 
 If the conversation contains images, pass
 `--assets-dir data/<same-name>-assets` so the Markdown points at local copies

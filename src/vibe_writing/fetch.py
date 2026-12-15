@@ -16,10 +16,9 @@ from __future__ import annotations
 import argparse
 import sys
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from vibe_writing._format import format_as_json, format_as_text
-
 
 # ---------------------------------------------------------------------------
 # Platform registry
@@ -30,7 +29,8 @@ def _detect_platform(url: str) -> str:
     """Detect which AI chat platform a share URL belongs to.
 
     Returns:
-        A platform key: ``'gemini'``, ``'chatgpt'``, ``'doubao'``, or ``'unknown'``.
+        A platform key: ``'gemini'``, ``'chatgpt'``, ``'doubao'``,
+        ``'google_aimode'``, or ``'unknown'``.
     """
     host = (urlparse(url).hostname or "").lower()
     path = urlparse(url).path
@@ -40,6 +40,14 @@ def _detect_platform(url: str) -> str:
         return "gemini"
     if host in ("g.co",) and "/gemini/share/" in path:
         return "gemini"
+
+    # Google AI Mode (share.google/aimode/<id>)
+    if host == "share.google" and path.startswith("/aimode/"):
+        return "google_aimode"
+    if host == "www.google.com" and path == "/share.google":
+        q = (parse_qs(urlparse(url).query).get("q") or [""])[0]
+        if q.startswith("aimode/"):
+            return "google_aimode"
 
     # ChatGPT
     if host in ("chatgpt.com", "chat.openai.com") and "/share/" in path:
@@ -100,12 +108,18 @@ def fetch(
 
         return fetch_and_parse(url, **kwargs)
 
+    if platform == "google_aimode":
+        from vibe_writing.fetch_google_aimode import fetch_and_parse
+
+        return fetch_and_parse(url, **kwargs)
+
     raise ValueError(
         f"Unsupported or unrecognized share URL: {url}\n"
         f"Detected host: {urlparse(url).hostname}\n"
         f"Supported platforms: Gemini (gemini.google.com), "
         f"ChatGPT (chatgpt.com, chat.openai.com), "
-        f"Doubao (www.doubao.com)"
+        f"Doubao (www.doubao.com), "
+        f"Google AI Mode (share.google/aimode)"
     )
 
 
@@ -129,6 +143,11 @@ def supported_platforms() -> list[dict]:
             "name": "Doubao",
             "hosts": ["www.doubao.com", "doubao.com"],
             "url_pattern": "https://www.doubao.com/thread/<id>",
+        },
+        {
+            "name": "Google AI Mode",
+            "hosts": ["share.google"],
+            "url_pattern": "https://share.google/aimode/<id>",
         },
     ]
 
@@ -195,9 +214,7 @@ def main() -> None:
         # Fetch HTML separately so we can save it
         from vibe_writing._browser import fetch_rendered_html
 
-        html = fetch_rendered_html(
-            args.url, wait_seconds=args.wait, proxy=args.proxy
-        )
+        html = fetch_rendered_html(args.url, wait_seconds=args.wait, proxy=args.proxy)
         Path(args.save_html).write_text(html, encoding="utf-8")
         print(f"Rendered HTML saved to: {args.save_html}", file=sys.stderr)
 
@@ -222,6 +239,10 @@ def main() -> None:
             from vibe_writing.fetch_doubao import parse_doubao_html
 
             turns = parse_doubao_html(html)
+        elif platform == "google_aimode":
+            from vibe_writing.fetch_google_aimode import parse_google_aimode_html
+
+            turns = parse_google_aimode_html(html)
         else:
             turns = fetch(
                 args.url,
