@@ -95,7 +95,9 @@ def download_content_images(
     for index, image in enumerate(images, start=1):
         src = image["src"]
         try:
-            data, extension = _fetch_bytes(opener, src, referer=referer, timeout=timeout)
+            data, extension = _fetch_bytes(
+                opener, src, referer=referer, timeout=timeout
+            )
         except (urllib.error.URLError, OSError, ValueError):
             continue
 
@@ -133,7 +135,9 @@ def _fetch_bytes(
 
     with opener.open(request, timeout=timeout) as response:
         data = response.read()
-        content_type = (response.headers.get("Content-Type") or "").split(";")[0].strip()
+        content_type = (
+            (response.headers.get("Content-Type") or "").split(";")[0].strip()
+        )
 
     if not data:
         raise ValueError(f"Empty response for {url}")

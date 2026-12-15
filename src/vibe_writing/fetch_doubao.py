@@ -17,7 +17,6 @@ from bs4 import BeautifulSoup
 
 from vibe_writing._browser import fetch_rendered_html
 
-
 # ---------------------------------------------------------------------------
 # URL helpers
 # ---------------------------------------------------------------------------
