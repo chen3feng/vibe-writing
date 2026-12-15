@@ -24,6 +24,7 @@ AI-friendly Python toolkit for **vibe writing** — fetch, parse, and transform 
 | Gemini   | `gemini.google.com/share/...` / `g.co/gemini/share/...` | ✅ |
 | ChatGPT  | `chatgpt.com/share/...` / `chat.openai.com/share/...` | ✅ |
 | Doubao   | `www.doubao.com/thread/...` | ✅ |
+| Google AI Mode | `share.google/aimode/...` | ✅ |
 
 ## Quick Start
 
@@ -70,10 +71,10 @@ print(supported_platforms())
 ### Advanced: platform-specific parsers
 
 ```python
-from vibe_writing import fetch_rendered_html, parse_gemini_html, parse_chatgpt_html, parse_doubao_html
+from vibe_writing import fetch_rendered_html, parse_gemini_html, parse_chatgpt_html, parse_doubao_html, parse_google_aimode_html
 
 html = fetch_rendered_html(url, wait_seconds=10)
-turns = parse_gemini_html(html)   # or parse_chatgpt_html(html) / parse_doubao_html(html)
+turns = parse_gemini_html(html)   # or parse_chatgpt_html(html) / parse_doubao_html(html) / parse_google_aimode_html(html)
 ```
 
 ## CLI Reference
@@ -134,6 +135,7 @@ See [`SKILL.md`](SKILL.md) for full details.
 │   ├── fetch_gemini.py      # Gemini conversation fetcher & parser
 │   ├── fetch_chatgpt.py     # ChatGPT conversation fetcher & parser
 │   ├── fetch_doubao.py      # Doubao conversation fetcher & parser
+│   ├── fetch_google_aimode.py  # Google AI Mode share fetcher & parser
 │   ├── mcp_server.py        # MCP server — AI agent integration
 │   ├── _browser.py          # Shared headless browser utilities
 │   ├── _markdown.py         # HTML → Markdown (tables, lists, code, images)

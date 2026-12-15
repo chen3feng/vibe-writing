@@ -70,7 +70,7 @@ _CONTENT_IMAGE_HOST_BLOCKLIST = (
 class _Ctx:
     """Conversion context: image mapping and base URL."""
 
-    __slots__ = ("image_map", "base_url")
+    __slots__ = ("base_url", "image_map")
 
     def __init__(self, image_map: dict[str, str] | None, base_url: str | None):
         self.image_map = image_map or {}
@@ -143,11 +143,8 @@ def is_content_image(img: Tag) -> bool:
     parent = img.find_parent(attrs={"data-d-component": "favicon"})
     if parent is not None:
         return False
-    parent = img.find_parent(class_=re.compile(r"favicon|avatar", re.I))
-    if parent is not None:
-        return False
-
-    return True
+    parent = img.find_parent(class_=re.compile(r"favicon|avatar", re.IGNORECASE))
+    return parent is None
 
 
 def element_to_markdown(
@@ -256,7 +253,9 @@ def _node_md(node, ctx: _Ctx) -> str:
         content = "".join(_node_md(child, ctx) for child in node.children).strip()
         if not content:
             return ""
-        quoted = "\n".join(f"> {line}" if line else ">" for line in content.splitlines())
+        quoted = "\n".join(
+            f"> {line}" if line else ">" for line in content.splitlines()
+        )
         return f"\n\n{quoted}\n\n"
 
     # Everything else: recurse transparently.
@@ -389,7 +388,7 @@ def _code_block(node: Tag) -> str:
             continue
         for css_class in candidate.get("class") or []:
             if css_class.startswith("language-"):
-                language = css_class[len("language-"):]
+                language = css_class[len("language-") :]
                 break
         if language:
             break

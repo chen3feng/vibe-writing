@@ -25,7 +25,6 @@ from bs4 import BeautifulSoup
 from vibe_writing._browser import fetch_rendered_html
 from vibe_writing._format import format_as_json, format_as_text
 
-
 # ---------------------------------------------------------------------------
 # URL helpers
 # ---------------------------------------------------------------------------
@@ -37,9 +36,7 @@ def is_gemini_url(url: str) -> bool:
     path = urlparse(url).path
     if host == "gemini.google.com" and "/share/" in path:
         return True
-    if host == "g.co" and "/gemini/share/" in path:
-        return True
-    return False
+    return host == "g.co" and "/gemini/share/" in path
 
 
 # ---------------------------------------------------------------------------

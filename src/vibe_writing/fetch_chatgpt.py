@@ -24,7 +24,6 @@ from vibe_writing._assets import download_content_images
 from vibe_writing._browser import fetch_rendered_html
 from vibe_writing._markdown import element_to_markdown
 
-
 # ---------------------------------------------------------------------------
 # URL helpers
 # ---------------------------------------------------------------------------

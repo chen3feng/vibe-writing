@@ -18,9 +18,12 @@ Or configure in your IDE's MCP settings::
 
 from __future__ import annotations
 
-from mcp.server.fastmcp import FastMCP
+try:
+    from mcp.server.mcpserver import MCPServer as _MCPServer
+except ImportError:  # mcp < 2.0
+    from mcp.server.fastmcp import FastMCP as _MCPServer
 
-mcp = FastMCP(
+mcp = _MCPServer(
     "vibe-writing",
     instructions=(
         "AI-friendly tools for vibe writing — fetch and parse shared AI chat "
@@ -59,8 +62,8 @@ def fetch_chat(
     Returns:
         Conversation content as a string (Markdown text or JSON).
     """
-    from vibe_writing.fetch import fetch
     from vibe_writing._format import format_as_json, format_as_text
+    from vibe_writing.fetch import fetch
 
     turns = fetch(url, image_dir=assets_dir, wait_seconds=wait)
 
