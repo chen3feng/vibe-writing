@@ -14,6 +14,7 @@
 - 已有跨模型审查 agent：`~/.claude/agents/mr-review.md` 定义了不同模型家族（`anexto-responses/gpt-5.4`）的 `mr-review` agent。它只读 `git diff <base>...HEAD`，输出 P0/P1/P2；diff 超过 800 行或 40 个文件时先输出 size warning。
 - 已有本机自动 watcher：两个 LaunchAgent（`com.cf.mr-review-watch`、`com.cf.mr-review-watch.tts-gateway`）每 60 秒轮询 `feng.chen1` 的 open MR（voice-eval 8183、tts-gateway 8213），发现新 head 先发一条 pending 讨论，审完把每条发现按 diff 行发成行内讨论；P0/P1 线程保持 unresolved，P2 自动 resolve；新一轮审查完成后按“行是否变动 / 问题是否重复”处理旧线程。状态在 `~/.claude/state/mr-review-watch-<repo>/`。**合并门槛实际是**：CI 通过、`mr-health` 无红旗、且 AI review 的未决讨论全部 resolve（两个项目已开启 `only_allow_merge_if_all_discussions_are_resolved`，`only_allow_merge_if_pipeline_succeeds` 目前为 false）。P1 和 P0 一样会卡合并。
 - 痛点：watcher 只在本机、只覆盖两个仓库、只审 `feng.chen1` 自己的 MR；Findings 靠人复制回 Implementer 会话；Implementer 与 Reviewer 的往返没有轮次上限，也没有冲突升级机制；审查失败只挂一条 unresolved 讨论，无人通知。
+- 循环 review 的实证：voice-eval MR !343 在一天内经历 14 个 head、14 轮审查、24 条 P1 行内讨论（全部是 P1，无 P0/P2；另有 1 条未能挂到 diff 行留在 summary），集中在 `split_word` 折叠和 asked-name 两条启发式规则上；作者三次回复“accepted trade-off”，Reviewer 仍在后续 head 报出同一规则的新边界反例，直到 MR 合并才停止。
 
 ### 1.2 目标
 
@@ -184,7 +185,33 @@ HumanReview → Fixing 或 Approved（人工接受风险）
 
 回传通道按 Agent 选：Claude Code 用 Stop Hook `additionalContext` 或会话 inbox socket；Codex 用 `codex queue --thread`；OpenCode 用 `POST /api/session/{id}/prompt`。所有通道外面包一层 Session Adapter，负责会话 ID 绑定、忙碌排队、退出恢复、去重。注入给 Implementer 的消息要写清：快照 SHA、Findings、要求先核实再修、修完跑测试、报告哪些修了哪些拒了、不要改无关代码。
 
-### 3.7 GitLab 落地要点
+### 3.7 防止循环 Review
+
+#### 实证：MR !343
+
+| 指标 | 数值 |
+|------|------|
+| head 数 / 审查轮数 | 14 / 14（0fd632e3 → a717567d） |
+| P0 / P1 / P2 | 0 / 25 / 0（24 条挂到 diff 行；1 条未能定位，留在 summary） |
+| 同一规则反复出现 | 14 轮中涉及 split-word 折叠 11 轮、asked-name 判定 9 轮（部分轮次两者都有） |
+| 作者明确接受 trade-off | 3 次（讨论 `f6d43dff`、`0c2353be`、`18db8e18`/`869ec807`） |
+| 循环终止方式 | MR 合并（非机制终止） |
+
+#### 成因
+
+1. **无轮次上限。** watcher 每见一个新 head 就重新审查，每轮修复又暴露同一模糊规则的新边界，Reviewer 把新反例当新的未决 P1，循环没有出口。
+2. **Reviewer 每次上下文都是全新的。** R2 隔离要求 Reviewer 不读 Implementer 对话，但当前实现也没有把此前 review 线程和作者回复作为输入；Reviewer 不知道自己报过同一规则，也不知道作者已接受为 trade-off。
+3. **模糊规则缺少成文 oracle。** `split_word` 折叠、asked-name 判定这类启发式规则，没有一张明确的输入→期望输出表；Reviewer 只能按自己推断的意图判断，每一轮都发现“合法”的新反例。
+4. **Implementer 按条修复，修一条暴露另一条。** 每一轮都在收紧边界，同时产生新的反例，形成拉锯。
+
+#### 对需求与实现的要求
+
+- **轮次上限与人工升级（R5/R6）。** 同一 MR 连续 N=3 轮（每轮出现 P0/P1）后，下一个 head 不再自动复审，改发一条未决的 `Kind: escalation` 讨论说明“Auto-review stopped after N review rounds with P0/P1 findings. A human decision is required.”；该讨论未 resolve 前 watcher 跳过此 MR。干净轮（无 P0/P1）或人工 resolve 后重新计数。现有 `mr-review-watch` 已按此实现（`MAX_REVIEW_ROUNDS=3`）。
+- **历史上下文进入 Reviewer。** 后续审查必须把此前轮次的 finding（含未能挂到 diff 行的）和作者的人工回复作为上下文传给 Reviewer；自动生成的回复（reconcile 通知、系统 note）应过滤掉。Reviewer prompt 要求：作者明确接受的 trade-off 不再作为新 finding 报告，只报独立的新缺陷。现有实现用 `mr-review -c <history>` 传递，每次最多 20KB。
+- **启发式规则要有成文 oracle。** 凡 diff 引入阈值、匹配、分类、计分等判定规则，仓库需提供已知答案表（或表驱动测试）写明输入与期望输出；表内不符按 P0/P1，表外边界取舍不算 bug。`REVIEW.md` 可列出 oracle 文件或测试路径。
+- **Finding 要引用被违反的约定。** 没有成文依据（测试、文档、既有可观察行为、`REVIEW.md`）的意图分歧，归入人工仲裁，不自动判为 P1 阻断合并。
+
+### 3.8 GitLab 落地要点
 
 - 触发：`rules: - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'`，push 新 commit 自动重跑。
 - 范围：`--base "$CI_MERGE_REQUEST_DIFF_BASE_SHA" --head "$CI_COMMIT_SHA"`。
@@ -192,7 +219,7 @@ HumanReview → Fixing 或 Approved（人工接受风险）
 - Gate：先只让经过 Validator 确认的 P0 失败；P1/P2 只让 Job 记录，但 P1 的未决讨论仍阻断合并。不要一开始给机器人写权限。
 - 可靠性：单个 Reviewer 超时或失败不能静默 PASS，结果标 `INCOMPLETE`，且 Job 必须非零退出或发一条 unresolved 讨论；不允许成功退出。Reviewer 并发 2、单次超时 20 分钟（与现有 watcher 的 `REVIEW_TIMEOUT=1200` 对齐；实测大 diff 单次审查耗时可达 16 分 53 秒）、最多重试 1 次、diff 超 5000 行分批；小 diff 可设更短超时。
 
-### 3.8 实施分期
+### 3.9 实施分期
 
 | 阶段 | 内容 | 验收 |
 |------|------|------|
@@ -200,7 +227,7 @@ HumanReview → Fixing 或 Approved（人工接受风险）
 | Phase 2 | `ai-review local` 手动命令；第二个模型家族 Reviewer；Hook 自动触发（防抖、diff hash 去重、队列 + 后台 worker） | 本地改完自动入队出结果，不拖住会话；同一 diff 不重复审 |
 | Phase 3 | Findings 自动回传原会话（Session Adapter）+ 有限修复循环 + 人工仲裁通知 + 历史 Finding 状态 | 一轮 Review→Fix→Re-review 跑通；冲突时正确暂停并通知人 |
 
-### 3.9 开放问题
+### 3.10 开放问题
 
 - [ ] 实际主用的 Implementer 是哪个（本机只确认装了 OpenCode；当前 Implementer 会话是 Claude Code，`claude` 二进制来自 VSCode 扩展）？决定 Phase 2 适配优先级。
 - [ ] **Phase 1 硬前置**：私有 GitLab Runner 如何访问模型 API（当前走本机 `127.0.0.1:3425` magpie 代理，Runner 不可达），用谁的额度/密钥，成本上限多少？
