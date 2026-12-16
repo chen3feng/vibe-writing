@@ -1,6 +1,6 @@
 # 需求文档：AI Coding 自动 Code Review 闭环
 
-> **TL;DR**：希望 Implementer 完成修改后，自动用另一个模型家族的独立 Reviewer 审查，Findings 自动回到 Implementer 修复，冲突交人工仲裁。调研确认：本地触发（Stop Hook / 会话消息接口）技术上可行但需要多套 Agent 适配且会拖慢本地会话；现成工具（ProPR、OpenQodex）都不支持私有 GitLab 或完整闭环。**第一期以 GitLab MR Pipeline 为自动触发点**，复用现有 `mr-review` 规则，产出结构化 Findings 与 MR 产物；本地 Hook 触发和自动回传放第二期。
+> **TL;DR**：希望 Implementer 完成修改后，自动用另一个模型家族的独立 Reviewer 审查，Findings 自动回到 Implementer 修复，冲突交人工仲裁。调研确认：本地触发（Stop Hook / 会话消息接口）技术上可行但需要多套 Agent 适配且会拖慢本地会话；现成工具（ProPR、OpenQodex）都不支持私有 GitLab 或完整闭环。**第一期以 GitLab MR Pipeline 为自动触发点**，复用现有 `mr-review` 规则，产出结构化 Findings 与 MR 产物；本地 Hook 触发在第二期，Findings 自动回传与修复循环在第三期。现有本机 `mr-review-watch` LaunchAgent 已能对新 push 自动审查并按行发讨论，第一期要先定与它的关系。
 
 素材来源：两份 ChatGPT 分享对话经 `vibe-fetch` 抓取、清洗后存为 `data/chatgpt-ai-code-review.txt` 与 `data/chatgpt-ai-code-review-2.txt`（第二份是同一会话的续段，开头重复第一份末尾）。原文中的工具能力、API、版本等陈述已按官方文档和仓库逐条核查，出入见「调研」末节。
 
@@ -11,8 +11,9 @@
 ### 1.1 现状
 
 - 日常用 AI coding：Implementer 在一个会话里改代码、跑测试，结束后由人决定是否提交 MR。
-- 已有手工的跨模型审查：`~/.claude/agents/mr-review.md` 定义了不同模型家族（`anexto-responses/gpt-5.4`）的 `mr-review` agent。它只读 `git diff <base>...HEAD`，输出 P0/P1/P2，只有 P0 阻断合并；diff 超过 800 行或 40 个文件时先输出 size warning。
-- 痛点：审查靠人记得发起；Findings 靠人复制回 Implementer 会话；Implementer 与 Reviewer 的往返没有轮次上限，也没有冲突升级机制。
+- 已有跨模型审查 agent：`~/.claude/agents/mr-review.md` 定义了不同模型家族（`anexto-responses/gpt-5.4`）的 `mr-review` agent。它只读 `git diff <base>...HEAD`，输出 P0/P1/P2；diff 超过 800 行或 40 个文件时先输出 size warning。
+- 已有本机自动 watcher：两个 LaunchAgent（`com.cf.mr-review-watch`、`com.cf.mr-review-watch.tts-gateway`）每 60 秒轮询 `feng.chen1` 的 open MR（voice-eval 8183、tts-gateway 8213），发现新 head 先发一条 pending 讨论，审完把每条发现按 diff 行发成行内讨论；P0/P1 线程保持 unresolved，P2 自动 resolve；新一轮审查完成后按“行是否变动 / 问题是否重复”处理旧线程。状态在 `~/.claude/state/mr-review-watch-<repo>/`。**合并门槛实际是**：CI 通过、`mr-health` 无红旗、且 AI review 的未决讨论全部 resolve（两个项目已开启 `only_allow_merge_if_all_discussions_are_resolved`，`only_allow_merge_if_pipeline_succeeds` 目前为 false）。P1 和 P0 一样会卡合并。
+- 痛点：watcher 只在本机、只覆盖两个仓库、只审 `feng.chen1` 自己的 MR；Findings 靠人复制回 Implementer 会话；Implementer 与 Reviewer 的往返没有轮次上限，也没有冲突升级机制；审查失败只挂一条 unresolved 讨论，无人通知。
 
 ### 1.2 目标
 
@@ -33,7 +34,7 @@
 
 - 不做多数投票式裁决。Reviewer 和 Implementer 都可能犯错，裁决依据是代码证据、测试结果和项目规则。
 - Reviewer 不拥有改代码的权限，修复只由 Implementer 或人来做。
-- 不改变现有合并门槛：CI 全绿 + `mr-health` 无红旗；AI Review 结论不是批准（GitLab CE 没有强制审批规则）。
+- 不改变现有合并门槛：CI 通过 + `mr-health` 无红旗 + AI Review 的 P0/P1 讨论已 resolve；AI Review 结论不是批准（GitLab CE 没有强制审批规则）。
 - 不替代 whitebox 安全扫描，也不为其缺记录而阻塞流程。
 - 第一期不做 Web UI、数据库和任务编排平台。
 
@@ -41,7 +42,7 @@
 
 - 代码托管以私有化 GitLab 为主（本机 `glab` 已登录 `repo.advai.net`）；GitHub 为辅。
 - 本机已安装 `opencode` v2.5.1、`glab`、`gh`；`codex`、`claude`、`gemini` 不在 PATH 上，需要时单独安装并登录。
-- CI Runner 能否访问各模型 API、用哪套凭据和额度，尚未确认（见开放问题）。
+- **Phase 1 硬前置**：CI Runner 必须能访问模型 API。当前模型调用走本机 magpie 代理（`~/.claude/settings.json` 的 `ANTHROPIC_BASE_URL=http://127.0.0.1:3425`），`mr-review` 调用 VSCode 扩展自带的 `claude` 二进制；共享/远程 Runner 访问不到 `127.0.0.1:3425`，也没有对应凭据。没有可达端点时 Phase 1 的 CI Job 跑不起来，要么先打通网络与专用凭据，要么改由现有 watcher 触发。
 - Fork/非保护分支流水线拿不到 Protected Variables，不能把 API Key 暴露给不可信代码。
 
 ---
@@ -87,7 +88,7 @@
 - **本地 Hook 自动触发**（Claude Code Stop / Codex Stop / OpenCode `session.idle`）：能自动发生，但要把审查塞进会话生命周期。Stop Hook 阻塞等待时受 600 秒超时限制；Agent 可能在一次任务里多次 Stop，需要防抖和 diff hash 去重；跨三个 Agent 要维护三套 Adapter；且每个 Runner/开发机要装并登录至少厂外模型 CLI。
 - **MR 自动触发**（GitLab `merge_request_event`）：一次配置对所有人生效；diff 快照天然是 base/head SHA；结果留在 MR 和 Pipeline；不依赖任何 Agent 厂商的 Hook 语义。代价是反馈延迟到 push 之后，不是「改完立即审」。
 
-既然可以接受 MR 发起后的自动审查，**第一期用 MR Pipeline**，把 Review Engine 做成与触发点无关的 CLI；本地 `ai-review local` 作为手动入口，Hook 自动触发在第二期接入。
+既然可以接受 MR 发起后的自动审查，**第一期用 MR 触发**。现有本机 `mr-review-watch` 已通过 LaunchAgent 轮询 MR 并自行审查、发行内讨论（见 1.1），它与 CI Job 是两种候选承载方式：若 Runner 到模型 API 可达，Phase 1 用 GitLab MR Pipeline 出结构化产物；若短期不可达，Phase 1 可先由本机 watcher 承载（替换其调用 `mr-review` 的一步），CI 只消费产物。二者并存时必须给讨论加同一 `### AI review (mr-review)` 标记并共用去重/门禁规则，否则同一 head 会发两套线程。把 Review Engine 做成与触发点无关的 CLI；本地 `ai-review local` 作为手动入口，Hook 自动触发在第二期接入。
 
 ### 3.2 总体架构
 
@@ -104,10 +105,10 @@ ai-review CLI（Review Engine，与触发点、托管平台解耦）
   ├─ 3. Reviewers：并行调用不同模型家族的 CLI（只读临时快照）
   ├─ 4. Normalize：原始输出 → Finding JSON
   ├─ 5. Validate：Schema 检查、去重、证据核对（文件/行号存在、属于本 diff）
-  └─ 6. Gate：P0 失败；P1/P2 记录
+  └─ 6. Gate：validated P0 使 Job 失败；P1/P2 记录
         │
         ├─ Artifacts: review.json / review.md / 各 Reviewer 原始输出
-        └─ 可选：GitLab Discussions API 发行内评论（经 Validator 确认真实后才发）
+        └─ GitLab Discussions API 发行内评论（Phase 1 可选；格式与现有 watcher 一致）
         ▼
 MR 页面：CI 状态 + 产物 + 人工判断（Review 不是 Approval）
 ```
@@ -118,9 +119,9 @@ MR 页面：CI 状态 + 产物 + 人工判断（Review 不是 Approval）
 
 | 严重度 | 含义 | Gate |
 |--------|------|------|
-| P0 | 真实输入下出现错误结果、数据损坏或崩溃 | 使 MR Pipeline 失败 |
-| P1 | 特定条件下失败，或明显增加维护成本 | 记录/警告，不阻断 |
-| P2 | 可选建议 | 仅报告 |
+| P0 | 真实输入下出现错误结果、数据损坏或崩溃 | `validated` 的使 MR Pipeline 失败；同时作为未决讨论阻断合并 |
+| P1 | 特定条件下失败，或明显增加维护成本 | 记录，不使 Pipeline 失败；未决讨论阻断合并（与现有 watcher 一致） |
+| P2 | 可选建议 | 仅报告，自动 resolve |
 
 ```json
 {
@@ -137,11 +138,11 @@ MR 页面：CI 状态 + 产物 + 人工判断（Review 不是 Approval）
       "id": "F001",
       "severity": "P0",
       "category": "correctness",
-      "file": "src/worker.cpp",
-      "line": 125,
-      "end_line": 128,
-      "title": "Potential use-after-free",
-      "trigger": "Callback outlives its owning connection; … -> crash",
+      "file": "py/src/voice_eval/production/importer.py",
+      "line": 355,
+      "end_line": 357,
+      "title": "Unused slice quota is not carried to later slices",
+      "trigger": "7-day spread import, wanted=7, one day with no importable calls -> 6 calls imported",
       "evidence": "…",
       "suggested_fix": "…",
       "verification": "validated"
@@ -150,7 +151,7 @@ MR 页面：CI 状态 + 产物 + 人工判断（Review 不是 Approval）
 }
 ```
 
-`verification` 取值：`unverified` / `validated` / `rejected`。**只有 `validated` 的 P0 才触发 Gate 失败**，避免 Reviewer 幻觉卡住所有人。
+`verification` 取值：`unverified` / `validated` / `rejected`。**只有 `validated` 的 P0 才触发 Gate 失败**，避免 Reviewer 幻觉卡住所有人。Phase 1 只有一个 Reviewer，没有第二个模型做逻辑复核，因此 `validated` 的含义限定为确定性校验通过：Schema 完整、文件与行号存在于本 diff、证据引用的代码片段在 head 中可见；不表示问题已被第二个模型确认。逻辑复核与 `rejected` 的复核放在 Phase 2 的双 Reviewer。
 
 ### 3.4 Reviewer 与隔离
 
@@ -161,9 +162,9 @@ MR 页面：CI 状态 + 产物 + 人工判断（Review 不是 Approval）
 
 ### 3.5 规则来源
 
-以仓库根目录 `REVIEW.md` 为项目级规则（C++/Linux 专项：UB、生命周期、data race、fd/EINTR、锁顺序；测试：断言锁可观察行为、不许删断言或加 skip）。现有 `~/.claude/agents/mr-review.md` 的提示词可平移为默认规则模板；项目 `REVIEW.md` 覆盖默认规则，规则不写死在代码里。
+默认规则来自现有 `~/.claude/agents/mr-review.md` 的提示词（通用正确性、类型、测试质量、数据迁移、资源与失败路径；测试：断言锁可观察行为、不许删断言或加 skip）。仓库根目录的 `REVIEW.md` 放项目级专项规则，覆盖默认规则，规则不写死在代码里。语言专项（如 C++/Linux 的 UB、生命周期、data race、fd/EINTR、锁顺序）写在对应仓库的 `REVIEW.md` 里，不做成全局默认；当前主仓库（voice-eval、tts-gateway）是 Python 项目。
 
-### 3.6 反馈与人工仲裁（第二期）
+### 3.6 反馈与人工仲裁（第三期）
 
 状态机与冲突定义沿用对话中的设计：
 
@@ -187,23 +188,25 @@ HumanReview → Fixing 或 Approved（人工接受风险）
 
 - 触发：`rules: - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'`，push 新 commit 自动重跑。
 - 范围：`--base "$CI_MERGE_REQUEST_DIFF_BASE_SHA" --head "$CI_COMMIT_SHA"`。
-- 产出：`review.json` / `review.md` 作为 Job Artifact（保留 14 天）；第二阶段用 GitLab Discussions API 发行内评论，或输出 Code Quality 报告格式。
-- Gate：先只让经过 Validator 确认的 P0 失败；P1/P2 只报告。不要一开始给机器人写权限。
-- 可靠性：单个 Reviewer 超时或失败不能静默 PASS，结果标 `INCOMPLETE`；Reviewer 并发 2、单次超时 10 分钟、最多重试 1 次、diff 超 5000 行分批。
+- 产出：`review.json` / `review.md` 作为 Job Artifact（保留 14 天）；行内评论用 GitLab Discussions API，格式与现有 watcher 一致（`### AI review (mr-review)` 标题、`Head:`/`Kind:`/`Severity:`/`Anchor:` 元数据，P0/P1 不 resolve，P2 自动 resolve），或输出 Code Quality 报告格式。
+- Gate：先只让经过 Validator 确认的 P0 失败；P1/P2 只让 Job 记录，但 P1 的未决讨论仍阻断合并。不要一开始给机器人写权限。
+- 可靠性：单个 Reviewer 超时或失败不能静默 PASS，结果标 `INCOMPLETE`，且 Job 必须非零退出或发一条 unresolved 讨论；不允许成功退出。Reviewer 并发 2、单次超时 20 分钟（与现有 watcher 的 `REVIEW_TIMEOUT=1200` 对齐；实测大 diff 单次审查耗时可达 16 分 53 秒）、最多重试 1 次、diff 超 5000 行分批；小 diff 可设更短超时。
 
 ### 3.8 实施分期
 
 | 阶段 | 内容 | 验收 |
 |------|------|------|
-| Phase 1（MVP） | `ai-review mr --base --head` + 一个 Reviewer Adapter + Finding JSON + GitLab CI Job + Artifact；复用 `mr-review` 规则 | 在一个测试仓库建 MR 自动出 `review.md/json`，P0 使 Job 失败 |
+| Phase 1（MVP） | 先确认 Runner 可达模型端点；`ai-review mr --base --head` + 一个 Reviewer Adapter + Finding JSON + GitLab CI Job + Artifact；复用 `mr-review` 规则；明确与现有 watcher 的替代或并存关系 | 在一个测试仓库建 MR 自动出 `review.md/json`，`validated` P0 使 Job 失败，`INCOMPLETE` 非零退出 |
 | Phase 2 | `ai-review local` 手动命令；第二个模型家族 Reviewer；Hook 自动触发（防抖、diff hash 去重、队列 + 后台 worker） | 本地改完自动入队出结果，不拖住会话；同一 diff 不重复审 |
 | Phase 3 | Findings 自动回传原会话（Session Adapter）+ 有限修复循环 + 人工仲裁通知 + 历史 Finding 状态 | 一轮 Review→Fix→Re-review 跑通；冲突时正确暂停并通知人 |
 
 ### 3.9 开放问题
 
-- [ ] 实际主用的 Implementer 是哪个（本机只确认装了 OpenCode）？决定 Phase 2 适配优先级。
-- [ ] 私有 GitLab Runner 能否访问模型 API、用谁的额度/密钥，成本上限多少？
-- [ ] P0 是否直接让 MR Pipeline 失败（现有 `mr-review` 只有 P0 阻断合并）？
+- [ ] 实际主用的 Implementer 是哪个（本机只确认装了 OpenCode；当前 Implementer 会话是 Claude Code，`claude` 二进制来自 VSCode 扩展）？决定 Phase 2 适配优先级。
+- [ ] **Phase 1 硬前置**：私有 GitLab Runner 如何访问模型 API（当前走本机 `127.0.0.1:3425` magpie 代理，Runner 不可达），用谁的额度/密钥，成本上限多少？
+- [ ] Phase 1 的 CI Job 与现有本机 `mr-review-watch` 是并存、替代，还是 Runner 不可达时先用 watcher 承载？
+- [ ] P0 是否直接让 MR Pipeline 失败（现有 `mr-review` CLI 只在输出含 P0 时退出 1，实际合并门槛是 P0/P1 未决讨论加项目讨论门禁）？
+- [ ] Phase 1 的 `validated` 是否接受为“确定性校验（schema + 行号在 diff 内）”，逻辑复核留到 Phase 2 双 Reviewer？
 - [ ] Reviewer 的两个模型家族怎么选（Claude + GPT？加 Gemini？）
 - [ ] `REVIEW.md` 放每个仓库还是做成组织级模板？
 - [ ] 是否允许 Phase 1 只用单 Reviewer 先跑通（R2「跨模型」先满足「与 Implementer 不同家族」）？
